@@ -8,12 +8,19 @@ Terraform-deployed cross-account IAM role allowing a SecurityAccount to assume a
 
 ```mermaid
 graph LR
-    A[SecurityAccount<br/>381149551562<br/>iam-admin user] -->|sts:AssumeRole| B[SecurityAuditRole<br/>WorkloadAccount<br/>943193395057]
-    B -->|attached| C[SecurityAudit Policy<br/>AWS-managed, read-only]
-    A -->|bootstrap access| D[OrganizationAccountAccessRole<br/>used by Terraform only]
-    E[Trust Policy Conditions] -->|required| B
-    E --> F[ExternalId: security-audit-2026]
-    E --> G[aws:MultiFactorAuthPresent: true]
+    subgraph sec["SecurityAccount — 381149551562"]
+        A[iam-admin user]
+    end
+
+    subgraph work["WorkloadAccount — 943193395057"]
+        B[SecurityAuditRole<br/>Trust policy requires:<br/>ExternalId = security-audit-2026<br/>MFA = true]
+        C[SecurityAudit Policy<br/>AWS-managed · read-only]
+        D[OrganizationAccountAccessRole<br/>Terraform bootstrap only]
+        B -->|attached| C
+    end
+
+    A -->|"sts:AssumeRole + ExternalId + MFA"| B
+    A -->|Terraform bootstrap| D
 ```
 
 ---
