@@ -20,7 +20,7 @@ graph LR
         D -.->|used to create| B
     end
 
-    A -->|"sts:AssumeRole + ExternalId + MFA"| B
+    A -->|sts:AssumeRole + ExternalId + MFA| B
     A -->|Terraform bootstrap| D
 ```
 
