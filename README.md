@@ -17,6 +17,7 @@ graph LR
         C[SecurityAudit Policy<br/>AWS-managed · read-only]
         D[OrganizationAccountAccessRole<br/>Terraform bootstrap only]
         B -->|attached| C
+        D -.->|used to create| B
     end
 
     A -->|"sts:AssumeRole + ExternalId + MFA"| B
