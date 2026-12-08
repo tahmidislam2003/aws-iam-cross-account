@@ -1,6 +1,6 @@
 # AWS IAM Cross-Account Access
 
-Terraform-deployed cross-account IAM role allowing a SecurityAccount to assume a read-only audit role in a WorkloadAccount. Trust policy enforces ExternalId (confused deputy mitigation) and MFA as conditions.
+Terraform-deployed cross-account IAM role allowing a SecurityAccount to assume a read-only audit role in a WorkloadAccount. Trust policy requires an ExternalId and MFA as conditions.
 
 ---
 
@@ -9,7 +9,7 @@ Terraform-deployed cross-account IAM role allowing a SecurityAccount to assume a
 ```mermaid
 graph LR
     subgraph sec["SecurityAccount — 381149551562"]
-        A[iam-admin user]
+        A[admin IAM user]
     end
 
     subgraph work["WorkloadAccount — 943193395057"]
@@ -20,7 +20,7 @@ graph LR
         D -.->|used to create| B
     end
 
-    A -->|sts:AssumeRole + ExternalId + MFA| B
+    A -->|sts:AssumeRole + ExternalId| B
     A -->|Terraform bootstrap| D
 ```
 
@@ -30,7 +30,7 @@ graph LR
 
 This project sets up cross-account role assumption between two AWS accounts in an Organization — a common pattern in enterprise AWS environments where a central security account needs read-only access to workload accounts for auditing.
 
-The SecurityAccount (management) assumes a role in the WorkloadAccount (member). The role has two conditions on the trust policy: an ExternalId to prevent confused deputy attacks, and an MFA requirement so only an authenticated human can assume it. The attached policy is AWS-managed SecurityAudit — read-only access to list and describe resources, no write permissions.
+The SecurityAccount (management) assumes a role in the WorkloadAccount (member). The role has two conditions on the trust policy: an ExternalId (the pattern AWS uses to prevent confused deputy attacks in third-party access) and an MFA requirement. The attached policy is AWS-managed SecurityAudit — read access to security configuration metadata, no write permissions.
 
 Everything is deployed with Terraform.
 
@@ -40,7 +40,7 @@ Everything is deployed with Terraform.
 
 | Account | ID | Role |
 |---|---|---|
-| SecurityAccount | 381149551562 | Management account, where `iam-admin` user lives |
+| SecurityAccount | 381149551562 | Management account, where the `admin` IAM user lives |
 | WorkloadAccount | 943193395057 | Member account, where `SecurityAuditRole` is created |
 
 Terraform accesses the WorkloadAccount by assuming `OrganizationAccountAccessRole` — a role AWS Organizations creates automatically in member accounts, trusted by the management account. This is the bootstrap mechanism.
@@ -118,34 +118,41 @@ resource "aws_iam_role_policy_attachment" "security_audit_policy" {
 
 ### ExternalId — confused deputy mitigation
 
-Without an ExternalId, any AWS account that knows your role ARN could potentially trick a third-party service into assuming your role on their behalf — the confused deputy problem. The ExternalId (`security-audit-2026`) is a shared secret that must be passed in the `--external-id` flag when assuming the role. If it doesn't match, the assume-role call fails.
+The confused deputy problem happens when a third-party service that accesses many customers' accounts is tricked into assuming one customer's role on behalf of another customer. A unique ExternalId, generated and controlled by the third party, prevents this. The caller must pass it with `--external-id`; if it doesn't match, the assume-role call fails.
 
-This is standard practice when a role is meant to be assumed by a specific, known account rather than an arbitrary caller.
+The ExternalId is an identifier, not a secret — AWS shows it to anyone who can view the role. In this lab both accounts are mine, so there is no third party in the middle; I implemented the condition to practice the pattern. In production it belongs on roles assumed by external vendors, using a unique UUID per vendor.
 
 ### MFA condition
 
-`aws:MultiFactorAuthPresent = true` means the calling user must have authenticated with MFA in their current session. A long-lived access key alone won't satisfy this condition — the user needs valid MFA credentials. This limits role assumption to interactive sessions where a human authenticated.
+`aws:MultiFactorAuthPresent = true` means the caller must have authenticated with MFA. A long-lived access key alone won't satisfy this condition, so leaked keys by themselves can't assume the role.
+
+**Status: configured, not validated.** I added this condition after my initial successful assume-role test, and the `admin` user did not have an MFA device registered, so I never assumed the role with MFA. To validate it, I would register a virtual MFA device on the caller and confirm that an assume-role request without `--serial-number`/`--token-code` is denied and one with them succeeds.
 
 ### SecurityAudit policy — read-only
 
-The AWS-managed SecurityAudit policy grants broad read access (list, describe, get) across most AWS services but no write permissions. Verified by testing:
-- `aws iam list-users` → succeeds
+The AWS-managed SecurityAudit policy grants read access to security configuration metadata across AWS services, with no write permissions. Verified by testing:
+- `aws iam list-users` → succeeds (empty list — the WorkloadAccount has no IAM users)
 - `aws iam create-user` → AccessDenied
 
 ---
 
-## Assume role command (verified working)
+## Assume role command (verified before the MFA condition was added)
 
 ```bash
 aws sts assume-role \
   --role-arn arn:aws:iam::943193395057:role/SecurityAuditRole \
   --role-session-name SecurityAuditSession \
-  --external-id security-audit-2026 \
-  --serial-number arn:aws:iam::381149551562:mfa/iam-admin \
-  --token-code <MFA_CODE>
+  --external-id security-audit-2026
 ```
 
-This returns temporary credentials (AccessKeyId, SecretAccessKey, SessionToken) that can be used to make API calls in the WorkloadAccount with read-only permissions.
+This returned temporary credentials (AccessKeyId, SecretAccessKey, SessionToken) used to make read-only API calls in the WorkloadAccount.
+
+With the MFA condition in place, the caller would also need an MFA device and two extra flags (not tested in this lab):
+
+```bash
+  --serial-number arn:aws:iam::381149551562:mfa/<device-name> \
+  --token-code <MFA_CODE>
+```
 
 ---
 
@@ -154,21 +161,21 @@ This returns temporary credentials (AccessKeyId, SecretAccessKey, SessionToken) 
 ### 1. IAM admin user created
 ![Admin user](screenshots/Admin_User.png)
 
-The `iam-admin` user in SecurityAccount with AdministratorAccess. This is the user that runs Terraform and assumes the audit role. Not using root for anything after initial setup.
+The `admin` IAM user in SecurityAccount with AdministratorAccess. This is the user that runs Terraform and assumes the audit role. Not using root for anything after initial setup.
 
 ---
 
 ### 2. MFA enabled on root
 ![MFA](screenshots/MFA.png)
 
-Root account MFA enabled before creating any IAM resources. Root account access is the highest-risk vector in AWS — MFA is the first thing to configure.
+MFA enabled on the SecurityAccount root user, with no root access keys. Root account access is the highest-risk vector in AWS. (The WorkloadAccount's root user, created through Organizations, did not have MFA — a later Prowler scan flagged it as critical.)
 
 ---
 
-### 3. Billing alarm set
+### 3. Zero-spend budget set
 ![Zero cost](screenshots/zero_cost.png)
 
-Billing alert configured to catch unexpected charges. Running Terraform in a lab account means you can accidentally leave resources running. A cost alarm is a safety net.
+AWS Budgets zero-spend alert configured to catch unexpected charges. Running Terraform in a lab account means you can accidentally leave resources running. A cost alarm is a safety net.
 
 ---
 
@@ -179,10 +186,10 @@ SecurityAccount (management) and WorkloadAccount (member) in the same Organizati
 
 ---
 
-### 5. Access keys configured
+### 5. Access keys created
 ![Access keys](screenshots/access_keys.png)
 
-Access keys for the `iam-admin` user, configured as the `default` CLI profile. These are used by Terraform and the AWS CLI to authenticate from the SecurityAccount side.
+Access keys for the `admin` IAM user, configured as the `default` CLI profile and used by Terraform and the AWS CLI to authenticate from the SecurityAccount side. This key has since been deleted along with the user.
 
 ---
 
@@ -196,21 +203,21 @@ Access keys for the `iam-admin` user, configured as the `default` CLI profile. T
 ### 7. Trust policy — ExternalId and MFA conditions
 ![Trust policy](screenshots/Trust_policy.png)
 
-The trust policy on `SecurityAuditRole` as it appears in the console. Both conditions are visible: `sts:ExternalId` set to `security-audit-2026` and `aws:MultiFactorAuthPresent` set to `true`. Both must pass for the assume-role call to succeed.
+The trust policy on `SecurityAuditRole` as it appears in the console. Both conditions are visible: `sts:ExternalId` set to `security-audit-2026` and `aws:MultiFactorAuthPresent` set to `true`. Both must pass for an assume-role call to succeed.
 
 ---
 
 ### 8. SecurityAudit policy attached
 ![Policy attached](screenshots/Policy_attached.png)
 
-AWS-managed `SecurityAudit` policy attached to the role. This grants read-only access across AWS services. No inline policies, no customer-managed policies — using the AWS-managed policy keeps the permission set predictable and auditable.
+AWS-managed `SecurityAudit` policy attached to the role. This grants read access to security configuration across AWS services. No inline or customer-managed policies. Tradeoff: AWS maintains this policy and updates it on its own schedule, so in production I'd review it or write a scoped custom policy.
 
 ---
 
 ### 9. Role assumption successful — temporary credentials returned
 ![Assume role success](screenshots/Assume_Role_Success.png)
 
-Output of the `aws sts assume-role` command. The response contains temporary `AccessKeyId`, `SecretAccessKey`, and `SessionToken` that expire after one hour. The ExternalId and MFA code were both required for this to succeed.
+Output of the `aws sts assume-role` command (run with the ExternalId, before the MFA condition was added). The response contains temporary `AccessKeyId`, `SecretAccessKey`, and `SessionToken` that expired after one hour; these credentials are long expired and the account has since been closed.
 
 ---
 
@@ -225,7 +232,7 @@ Output of the `aws sts assume-role` command. The response contains temporary `Ac
 ![Read only proof](screenshots/read_only_proof.png)
 
 Two API calls using the assumed role credentials:
-- `aws iam list-users` → returns user list (read permitted)
+- `aws iam list-users` → returns an empty user list (read permitted)
 - `aws iam create-user` → AccessDenied (write blocked)
 
 This confirms the SecurityAudit policy is working as expected and the role cannot be used to make changes in the WorkloadAccount.
@@ -237,8 +244,19 @@ This confirms the SecurityAudit policy is working as expected and the role canno
 - AWS Organizations and cross-account architecture
 - IAM role trust policies and the assume-role flow
 - Confused deputy attack and ExternalId mitigation
-- MFA enforcement as an IAM condition
+- MFA as an IAM trust-policy condition (configured)
 - Least privilege with AWS-managed policies
 - Terraform multi-provider pattern for cross-account deployment
 - STS temporary credentials and session scoping
 - CLI-based role assumption and verification
+
+---
+
+## Known gaps and what I'd change in production
+
+- **MFA condition not validated** — test that requests fail without MFA and succeed with it.
+- **Human access via an IAM user with long-term access keys** — use IAM Identity Center (SSO) with short-lived credentials instead.
+- **Management account doubled as the security account** — keep the management account minimal and use a dedicated security tooling account.
+- **`OrganizationAccountAccessRole` left with full admin** (flagged by Prowler) — replace with a scoped deployment role.
+- **Trust policy principal is the whole account (`:root`)** — narrow it to a specific security-team role ARN.
+
