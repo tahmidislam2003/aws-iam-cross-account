@@ -15,13 +15,13 @@ graph LR
     subgraph work["WorkloadAccount — 943193395057"]
         B[SecurityAuditRole<br/>Trust policy requires:<br/>ExternalId = security-audit-2026<br/>MFA = true]
         C[SecurityAudit Policy<br/>AWS-managed · read-only]
-        D[OrganizationAccountAccessRole<br/>Terraform bootstrap only]
+        D[OrganizationAccountAccessRole<br/>full admin · used by Terraform to deploy]
         B -->|attached| C
         D -.->|used to create| B
     end
 
     A -->|sts:AssumeRole + ExternalId| B
-    A -->|Terraform bootstrap| D
+    A -->|Terraform: sts:AssumeRole| D
 ```
 
 ---
