@@ -189,7 +189,7 @@ SecurityAccount (management) and WorkloadAccount (member) in the same Organizati
 ### 5. Access keys created
 ![Access keys](screenshots/access_keys.png)
 
-Access keys for the `admin` IAM user, configured as the `default` CLI profile and used by Terraform and the AWS CLI to authenticate from the SecurityAccount side. This key has since been deleted along with the user.
+Access keys for the `admin` IAM user, configured as the `default` CLI profile and used by Terraform and the AWS CLI to authenticate from the SecurityAccount side. The secret is blurred, and the key has since been deleted along with the user.
 
 ---
 
